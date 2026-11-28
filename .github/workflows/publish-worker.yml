@@ -1,0 +1,48 @@
+name: Deploy to Cloudflare Workers
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-danmu-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'fox37x/danmu_api' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - name: Verify revision is still current
+        id: head
+        run: |
+          remote=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$remote" == "$(git rev-parse HEAD)" ]]; then echo 'current=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Deploy to Cloudflare Workers
+        if: steps.head.outputs.current == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy
