@@ -18,9 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      statuses: read
     outputs:
       revision: ${{ steps.merge.outputs.revision }}
-      changed: ${{ steps.merge.outputs.changed }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,7 +35,14 @@ jobs:
           git fetch --no-tags https://github.com/huangxd-/danmu_api.git refs/heads/main
           upstream=$(git rev-parse FETCH_HEAD)
           if git merge-base --is-ancestor "$upstream" HEAD; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            # Public repositories lose their schedules after 60 days without activity.
+            last_commit=$(git log -1 --format=%ct)
+            if (( $(date +%s) - last_commit >= 45 * 86400 )); then
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit --allow-empty -m "Keep scheduled upstream checks active"
+              git push origin HEAD:refs/heads/main
+            fi
           else
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -49,13 +57,29 @@ jobs:
             fi
             git commit -m "Merge huangxd-/danmu_api@${upstream:0:12}"
             git push origin HEAD:refs/heads/main
-            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Decide whether to publish or retry
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.merge.outputs.revision }}
+        run: |
+          set -euo pipefail
+          publish=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            deployed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REVISION/status" --jq 'any(.statuses[]; .context == "cloudflare/danmu-api" and .state == "success")')
+            if [[ "$deployed" == true ]]; then publish=false; fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   deploy:
     needs: sync
-    if: needs.sync.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      statuses: write
+    if: needs.sync.outputs.publish == 'true'
     uses: ./.github/workflows/publish-worker.yml
     with:
       revision: ${{ needs.sync.outputs.revision }}

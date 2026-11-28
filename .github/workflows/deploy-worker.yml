@@ -2,6 +2,7 @@ name: Manually deploy Cloudflare Worker
 on: workflow_dispatch
 permissions:
   contents: read
+  statuses: write
 jobs:
   deploy:
     uses: ./.github/workflows/publish-worker.yml
